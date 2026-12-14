@@ -101,6 +101,14 @@ let effectType: (new () => Clutter.ShaderEffect) | null = null;
 function cornerEffectType(): new () => Clutter.ShaderEffect {
     effectType ??= GObject.registerClass({ GTypeName: 'TileMyGnomeCornerMaskEffect' },
         class CornerMaskEffect extends Clutter.ShaderEffect {
+            override vfunc_paint(node: Clutter.PaintNode, context: Clutter.PaintContext, flags: Clutter.EffectPaintFlags): void {
+                // Redirecting a cloned surface offscreen makes Mutter's native blur
+                // sample the backdrop at the source window instead of at the clone.
+                if (this.get_actor()?.is_in_clone_paint())
+                    flags |= Clutter.EffectPaintFlags.BYPASS_EFFECT;
+                super.vfunc_paint(node, context, flags);
+            }
+
             override vfunc_get_static_snippet(): Cogl.Snippet {
                 const snippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, DECLARATIONS, null);
                 snippet.set_replace('tmg_shape();');

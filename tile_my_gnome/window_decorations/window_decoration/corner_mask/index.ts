@@ -103,10 +103,22 @@ function cornerEffectType(): new () => Clutter.ShaderEffect {
         class CornerMaskEffect extends Clutter.ShaderEffect {
             override vfunc_paint(node: Clutter.PaintNode, context: Clutter.PaintContext, flags: Clutter.EffectPaintFlags): void {
                 // Redirecting a cloned surface offscreen makes Mutter's native blur
-                // sample the backdrop at the source window instead of at the clone.
-                if (this.get_actor()?.is_in_clone_paint())
-                    flags |= Clutter.EffectPaintFlags.BYPASS_EFFECT;
-                super.vfunc_paint(node, context, flags);
+                // sample the backdrop at the source window instead of at the clone,
+                // so a clone paints the surface directly. Not through BYPASS_EFFECT:
+                // that drops the offscreen framebuffer, so the window's next own paint
+                // reallocates it — every frame while a clone and the window both paint
+                // (moving a window to another workspace), stuttering and showing the
+                // fresh texture's leftover contents for a frame.
+                const actor = this.get_actor();
+                if (actor?.is_in_clone_paint()) {
+                    node.add_child(Clutter.ActorNode.new(actor, -1));
+                    return;
+                }
+                // The offscreen copy is reused while the app draws nothing new, but the
+                // native blur in it also holds the backdrop: once a workspace switch ends,
+                // a copy made mid-animation still shows the previous workspace's windows
+                // behind the blur. Redraw it on every paint so the backdrop is current.
+                super.vfunc_paint(node, context, flags | Clutter.EffectPaintFlags.ACTOR_DIRTY);
             }
 
             override vfunc_get_static_snippet(): Cogl.Snippet {

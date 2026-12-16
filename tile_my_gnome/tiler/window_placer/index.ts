@@ -94,6 +94,12 @@ export class WindowPlacer {
         this.place(window, placement.frame, animate, placement.tile === placement.frame ? undefined : placement.tile);
     }
 
+    /** Shows a visible window gliding to its tile without moving it yet (see WindowAnimator.preview). */
+    previewTile(window: Meta.Window, placement: TilePlacement): void {
+        if (this.animator.enabled && !this.reveal.isHidden(window))
+            this.animator.preview(window, placement.tile);
+    }
+
     fittedTile(window: Meta.Window): Rect | undefined {
         return this.animator.fittedTile(window);
     }

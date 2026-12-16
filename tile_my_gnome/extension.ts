@@ -22,6 +22,7 @@ import {
 } from './tiler/index.js';
 import { CornerDetector, GradientAnimator, WindowDecorations } from './window_decorations/index.js';
 import { WindowFilter } from './window_filter/index.js';
+import { WorkspaceSwitch } from './workspace_switch/index.js';
 
 /** Everything `enable()` builds, kept so `disable()` can take it apart in reverse. */
 interface Runtime {
@@ -96,10 +97,12 @@ export default class TileMyGnomeExtension extends Extension {
         const panel = new PanelIndicator(configuration, this, `${this.path}/icons/tile-my-gnome-symbolic.svg`, this.uuid);
 
         const topBarInset = new TopBarInset();
+        const workspaceSwitch = new WorkspaceSwitch();
 
         // Wiring
         tiler.setRevealGate(decorations);
         tiler.setTopInset(monitor => topBarInset.for(monitor));
+        tiler.setSwitchGate(() => workspaceSwitch.inProgress);
         tiler.onChanged(() => {
             decorations.refreshAll();
             handles.refresh();

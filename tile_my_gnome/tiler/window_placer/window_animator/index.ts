@@ -24,6 +24,14 @@ interface Placement {
     waitId: number;
 }
 
+interface Snapshot {
+    readonly actor: Clutter.Actor;
+    /** The window's own content (Mutter's surface actor), faded in once the picture is gone. */
+    readonly surface: Clutter.Actor | null;
+    fading: boolean;
+    timeoutId: number;
+}
+
 interface WorkspaceCloneFactory {
     _createClone(actor: Meta.WindowActor): Clutter.Clone;
 }
@@ -41,6 +49,10 @@ export class WindowAnimator {
     private readonly watched = new Set<Meta.Window>();
     /** Windows whose transform we are currently animating (and may therefore reset). */
     private readonly owned = new Set<Meta.Window>();
+    /** Windows shown in their tiles by preview, not yet placed there. */
+    private readonly previewed = new Set<Meta.Window>();
+    /** What a previewed window looked like before it was resized, laid over it until the app draws its new size. */
+    private readonly snapshots = new Map<Meta.Window, Snapshot>();
 
     constructor(
         private readonly configuration: Configuration,
@@ -116,6 +128,10 @@ export class WindowAnimator {
             return;
 
         this.watch(window, actor);
+        // The preview stretched the window's old content to its tile: the app's redraw at the new size would replace
+        // it at once, so the stretched look fades out over it instead.
+        if (this.previewed.delete(window) && moving)
+            this.holdSnapshot(window, actor);
         const visual = transfer?.origin ?? previous?.visual ?? this.visualRect(window, actor);
         this.workspaceTransfers.delete(window);
         this.stopPlacement(window);
@@ -127,6 +143,35 @@ export class WindowAnimator {
         this.placements.set(window, placement);
         this.waitForGeometry(window, actor, placement, GEOMETRY_WAIT_MS);
         this.onGeometryChanged(window, actor);
+    }
+
+    /**
+     * Glides how a window looks to `target` without changing its geometry, and holds it there until it is placed.
+     * Used while GNOME slides between workspaces: a transform redraws the slide, where resizing the window froze it.
+     */
+    preview(window: Meta.Window, target: Rect): void {
+        const actor = this.actorOf(window);
+        if (!actor)
+            return;
+        const placement = this.placements.get(window);
+        // Already shown there (the tiler looks again until the slide is over).
+        const shown = this.fitted.get(window);
+        if (this.previewed.has(window) && shown && this.sameRect(shown, target))
+            return;
+        this.watch(window, actor);
+        const origin = this.workspaceTransfers.get(window)?.origin ?? placement?.visual ?? this.visualRect(window, actor);
+        // From here on the glide starts where the preview left the window, not where it was before the move.
+        this.workspaceTransfers.delete(window);
+        this.stopPlacement(window);
+        for (const property of TRANSFORM_PROPERTIES)
+            actor.remove_transition(property);
+        this.fitted.set(window, target);
+        this.previewed.add(window);
+        const frame = this.allocatedFrame(window, actor);
+        const preview: Placement = { requested: frame, visual: origin, destination: null, timeline: null, waitId: 0 };
+        this.placements.set(window, preview);
+        this.applyVisualRect(window, actor, origin);
+        this.animate(window, actor, preview, frame);
     }
 
     fittedTile(window: Meta.Window): Rect | undefined {
@@ -164,6 +209,7 @@ export class WindowAnimator {
         this.watch(window, actor);
         this.fitted.set(window, fit);
         this.applyVisualRect(window, actor, fit);
+        this.fadeSnapshot(window);
     }
 
     private storeFit(window: Meta.Window, fit?: Rect): void {
@@ -176,6 +222,10 @@ export class WindowAnimator {
     /** Snaps a window to its real geometry, dropping a transform owned by the tiler. */
     reset(window: Meta.Window): void {
         this.stopPlacement(window);
+        // A glide that ends where the window already looks to be resets it at once: the picture of its old content
+        // still fades out over the new one, instead of vanishing.
+        this.fadeSnapshot(window);
+        this.previewed.delete(window);
         this.workspaceTransfers.delete(window);
         this.fitted.delete(window);
         const actor = this.actorOf(window);
@@ -188,6 +238,8 @@ export class WindowAnimator {
 
     forget(window: Meta.Window): void {
         this.stopPlacement(window);
+        this.dropSnapshot(window);
+        this.previewed.delete(window);
         this.workspaceTransfers.delete(window);
         this.fitted.delete(window);
         this.owned.delete(window);
@@ -231,6 +283,118 @@ export class WindowAnimator {
             actor.bind_property(property, clone, property, GObject.BindingFlags.SYNC_CREATE);
     }
 
+    /**
+     * Lays a picture of the window, as it looks now, over its content: the window's own content, without the ring or
+     * anything else drawn on it, which stays live around it. The picture is a child of the window, right above its
+     * content: it moves with the window's transform, stretches with its size, and stays in its place when Mutter
+     * restacks the windows (a picture beside the window ended up behind it, when the moved window was raised).
+     */
+    private holdSnapshot(window: Meta.Window, actor: Meta.WindowActor): void {
+        this.dropSnapshot(window);
+        const surface = actor.get_first_child();
+        if (!surface || actor.width <= 0 || actor.height <= 0)
+            return;
+        // Still fading in after an earlier change: the picture shows it whole.
+        this.showSurface(surface);
+        const { translation_x: translationX, translation_y: translationY, scale_x: scaleX, scale_y: scaleY } = actor;
+        const extras: Clutter.Actor[] = [];
+        for (let child = actor.get_first_child()?.get_next_sibling() ?? null; child; child = child.get_next_sibling()) {
+            if (child.visible)
+                extras.push(child);
+        }
+        const override = actor.get_opacity_override();
+        let content: Clutter.Content | null = null;
+        try {
+            // Mutter paints the actor with its transform, clipped to its allocation: paint it untransformed (the
+            // picture, inside it, gets the transform back from it).
+            for (const child of extras)
+                child.visible = false;
+            actor.set_translation(0, 0, 0);
+            actor.set_scale(1, 1);
+            actor.set_opacity_override(255);
+            content = actor.paint_to_content(null);
+        } catch {
+            content = null;
+        } finally {
+            actor.set_opacity_override(override);
+            actor.set_scale(scaleX, scaleY);
+            actor.set_translation(translationX, translationY, 0);
+            for (const child of extras)
+                child.visible = true;
+        }
+        if (!content)
+            return;
+        const picture = new Clutter.Actor({ content, reactive: false, x: 0, y: 0, width: actor.width, height: actor.height });
+        picture.set_content_gravity(Clutter.ContentGravity.RESIZE_FILL);
+        picture.add_constraint(new Clutter.BindConstraint({ source: actor, coordinate: Clutter.BindCoordinate.SIZE }));
+        actor.insert_child_above(picture, surface);
+        const snapshot: Snapshot = { actor: picture, surface, fading: false, timeoutId: 0 };
+        // An app that never draws the requested size still gets the picture faded away.
+        snapshot.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, GEOMETRY_WAIT_MS + LATE_GEOMETRY_MS, () => {
+            snapshot.timeoutId = 0;
+            this.fadeSnapshot(window);
+            return GLib.SOURCE_REMOVE;
+        });
+        this.snapshots.set(window, snapshot);
+    }
+
+    /**
+     * The app drew its new size: the stretched old content fades out, and then the new one fades in, each in half the
+     * animation's time. The ring and the blur behind the window stay throughout.
+     */
+    private fadeSnapshot(window: Meta.Window): void {
+        const snapshot = this.snapshots.get(window);
+        if (!snapshot || snapshot.fading)
+            return;
+        snapshot.fading = true;
+        if (snapshot.timeoutId) {
+            GLib.source_remove(snapshot.timeoutId);
+            snapshot.timeoutId = 0;
+        }
+        const half = Math.round(this.configuration.current.animationDuration / 2);
+        if (!half) {
+            this.dropSnapshot(window);
+            return;
+        }
+        const surface = snapshot.surface;
+        if (surface) {
+            surface.remove_transition('opacity');
+            surface.opacity = 0;
+        }
+        snapshot.actor.ease({
+            opacity: 0,
+            duration: half,
+            mode: Clutter.AnimationMode.EASE_IN_QUAD,
+            onStopped: () => {
+                // Dropped meanwhile (reset, a new placement): the content was already shown again.
+                if (this.snapshots.get(window) !== snapshot)
+                    return;
+                this.snapshots.delete(window);
+                snapshot.actor.destroy();
+                surface?.ease({ opacity: 255, duration: half, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+            },
+        });
+    }
+
+    /** Takes the picture away at once, the window's content shown whole. */
+    private dropSnapshot(window: Meta.Window): void {
+        const snapshot = this.snapshots.get(window);
+        if (!snapshot)
+            return;
+        this.snapshots.delete(window);
+        if (snapshot.timeoutId)
+            GLib.source_remove(snapshot.timeoutId);
+        snapshot.actor.destroy();
+        this.showSurface(snapshot.surface);
+    }
+
+    private showSurface(surface: Clutter.Actor | null): void {
+        if (!surface)
+            return;
+        surface.remove_transition('opacity');
+        surface.opacity = 255;
+    }
+
     private watch(window: Meta.Window, actor: Meta.WindowActor): void {
         if (this.watched.has(window))
             return;
@@ -257,6 +421,8 @@ export class WindowAnimator {
         // displays the current animation pose, even when the underlying allocation changes.
         this.applyVisualRect(window, actor, placement.visual);
         const frame = this.allocatedFrame(window, actor);
+        if (this.sameRect(frame, placement.requested))
+            this.fadeSnapshot(window);
         if (!this.sameRect(frame, placement.requested) || (placement.destination && this.sameRect(frame, placement.destination)))
             return;
         this.animate(window, actor, placement, frame);

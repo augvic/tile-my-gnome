@@ -12,6 +12,7 @@ import type { Direction, NeighborCandidate, NeighborFinder } from './neighbor_fi
 import type { TileGroup, TileGroupDefaults, TileGroups } from './tile_groups/index.js';
 import type { RevealGate, WindowPlacer } from './window_placer/index.js';
 
+
 export type { Direction } from './neighbor_finder/index.js';
 export type { Rect } from './layouts/index.js';
 
@@ -42,6 +43,8 @@ export type TilerListener = () => void;
 const SETTLE_DELAY_MS = 250;
 /** Geometry changes this soon after we placed a window are Mutter applying our request. */
 const OWN_MOVE_MS = 400;
+/** How often to look whether GNOME's slide between workspaces is over (GNOME tells no one). */
+const SWITCH_POLL_MS = 30;
 /**
  * How long GNOME animates a window into or out of maximized, fullscreen or its own half tiles (windowManager.js
  * WINDOW_ANIMATION_TIME), and a little more for its last frame.
@@ -122,6 +125,10 @@ export class Tiler implements BorderVisibilityPolicy {
     private readonly shellResizing = new Map<Meta.Window, number>();
     /** Pixels at the top of a monitor's work area the top bar covers, drawn lower than the room it takes. */
     private topInset: (monitor: number) => number = () => 0;
+    /** True while GNOME slides between workspaces: nothing is arranged until it is done. */
+    private switching: () => boolean = () => false;
+    /** A look whether the slide between workspaces is over is due. */
+    private switchPoll = false;
     /** Tracked windows that are maximized now, to tell when one is unmaximized. */
     private readonly maximized = new Set<Meta.Window>();
     private idleId = 0;
@@ -171,6 +178,15 @@ export class Tiler implements BorderVisibilityPolicy {
         return appeared !== undefined && global.display.get_last_user_time() <= appeared;
     }
 
+    /**
+     * Holds arrangements back while GNOME slides between workspaces (see WorkspaceSwitch): a window resized under the
+     * slide froze it halfway. The workspace slid to only looks arranged meanwhile (previewGroup); the one left behind
+     * waits; both are arranged as soon as the slide is over.
+     */
+    setSwitchGate(switching: () => boolean): void {
+        this.switching = switching;
+    }
+
     /** Where the top bar covers the top of the work area; the groups are arranged again when it changes. */
     setTopInset(inset: (monitor: number) => number): void {
         this.topInset = inset;
@@ -187,6 +203,7 @@ export class Tiler implements BorderVisibilityPolicy {
         for (const id of this.timeoutIds)
             GLib.source_remove(id);
         this.timeoutIds.clear();
+        this.switchPoll = false;
         this.shellResizing.clear();
         this.maximized.clear();
         for (const window of this.raisedByUs) {
@@ -850,6 +867,24 @@ export class Tiler implements BorderVisibilityPolicy {
     }
 
     private flush(): void {
+        // Kept, and looked at again shortly, until the slide is over.
+        if (this.switching()) {
+            const active = global.workspace_manager.get_active_workspace();
+            for (const group of this.dirty) {
+                if (group.workspace === active)
+                    this.previewGroup(group);
+            }
+            if (!this.switchPoll) {
+                this.switchPoll = true;
+                this.later(SWITCH_POLL_MS, () => {
+                    this.switchPoll = false;
+                    const group = this.dirty.values().next().value;
+                    if (group)
+                        this.scheduleArrange(group);
+                });
+            }
+            return;
+        }
         const groups = [...this.dirty];
         this.dirty.clear();
         for (const group of groups) {
@@ -935,6 +970,25 @@ export class Tiler implements BorderVisibilityPolicy {
             if (focused && layout.windows.includes(focused))
                 focused.raise();
         }
+    }
+
+    /**
+     * Shows a group's windows gliding into their tiles with transforms alone: the moved window and its new neighbors
+     * take their places while the slide runs, and arrange places them for real, where they already look to be.
+     */
+    private previewGroup(group: TileGroup): void {
+        if (!this.config.tilingEnabled)
+            return;
+        const layout = this.layoutOf(group);
+        if (!layout)
+            return;
+        layout.windows.forEach((window, index) => {
+            const cell = layout.arrangement.cells[index];
+            if (!cell || this.grabbed.has(window))
+                return;
+            const tile = this.gaps.windowRect(cell, layout.inner, layout.border);
+            this.placer.previewTile(window, this.placer.tilePlacement(window, tile, layout.workArea));
+        });
     }
 
     /** Moves one line of a group's layout (see BoundaryResizer). */

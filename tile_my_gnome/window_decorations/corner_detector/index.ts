@@ -85,25 +85,41 @@ export class CornerDetector {
             return null;
         const threshold = interior / 2;
 
-        const opaque: boolean[] = [];
+        // Opaque pixels before each column of each row, and the see-through ones in all.
+        const row = n + 1;
+        const opaqueBefore = new Int32Array(n * row);
+        let seeThrough = 0;
         for (let y = 0; y < n; y++) {
-            for (let x = 0; x < n; x++)
-                opaque.push(alpha(x, y) >= threshold);
+            for (let x = 0; x < n; x++) {
+                const opaque = alpha(x, y) >= threshold;
+                opaqueBefore[y * row + x + 1] = opaqueBefore[y * row + x]! + (opaque ? 1 : 0);
+                if (!opaque)
+                    seeThrough++;
+            }
         }
 
+        const outside = (x: number, y: number, radius: number): boolean => {
+            const cx = x + 0.5;
+            const cy = y + 0.5;
+            return cx < radius && cy < radius && (radius - cx) ** 2 + (radius - cy) ** 2 > radius ** 2;
+        };
+
+        // A pixel mismatches when it is opaque outside the arc, or see-through inside it. The pixels outside the arc
+        // start each row, so a row costs only finding where they end: this ran once per pixel for every radius tried,
+        // long enough (~85 ms a window) to stall the Shell's animations.
         let bestRadius = 0;
         let bestMismatch = Number.POSITIVE_INFINITY;
         for (let radius = 0; radius <= n - 1; radius += RADIUS_STEP) {
-            let mismatch = 0;
-            for (let y = 0; y < n; y++) {
-                for (let x = 0; x < n; x++) {
-                    const cx = x + 0.5;
-                    const cy = y + 0.5;
-                    const outside = cx < radius && cy < radius
-                        && (radius - cx) ** 2 + (radius - cy) ** 2 > radius ** 2;
-                    if (outside === opaque[y * n + x])
-                        mismatch++;
-                }
+            let mismatch = seeThrough;
+            for (let y = 0; y < n && y + 0.5 < radius; y++) {
+                const rise = radius - (y + 0.5);
+                let count = Math.min(n, Math.max(0, Math.ceil(radius - Math.sqrt(Math.max(0, radius ** 2 - rise ** 2)) - 0.5)));
+                // The estimate is exact but for rounding: settle it on the same test as each pixel.
+                while (count > 0 && !outside(count - 1, y, radius))
+                    count--;
+                while (count < n && outside(count, y, radius))
+                    count++;
+                mismatch += 2 * opaqueBefore[y * row + count]! - count;
             }
             if (mismatch < bestMismatch) {
                 bestMismatch = mismatch;

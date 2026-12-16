@@ -5,6 +5,6 @@
   "shell-version": ["51"],
   "settings-schema": "org.gnome.shell.extensions.tile-my-gnome",
   "gettext-domain": "tile-my-gnome",
-  "version-name": "1.1.1",
+  "version-name": "1.1.2",
   "url": "https://github.com/augvic/tile-my-gnome"
 }

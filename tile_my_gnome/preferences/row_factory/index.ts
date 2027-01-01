@@ -29,32 +29,33 @@ export interface ComboOption {
 export class RowFactory {
     constructor(private readonly settings: Gio.Settings) {}
 
-    group(title: string, description: string, rows: readonly Gtk.Widget[]): Adw.PreferencesGroup {
-        const group = new Adw.PreferencesGroup({ title, description });
+    group(title: string, rows: readonly Gtk.Widget[]): Adw.PreferencesGroup {
+        const group = new Adw.PreferencesGroup({ title });
         for (const row of rows)
             group.add(row);
         return group;
     }
 
-    switchRow(key: string, title: string, subtitle = ''): Adw.SwitchRow {
-        const row = new Adw.SwitchRow({ title, subtitle });
+    switchRow(key: string, title: string): Adw.SwitchRow {
+        const row = new Adw.SwitchRow({ title });
         this.settings.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
         return row;
     }
 
-    spinRow(key: string, title: string, subtitle: string, range: SpinRange): Adw.SpinRow {
+    /** `unit` ("ms", "px"…) is shown right after the number. */
+    spinRow(key: string, title: string, range: SpinRange, unit = ''): Adw.SpinRow {
         const row = Adw.SpinRow.new_with_range(range.min, range.max, range.step);
         row.set_title(title);
-        row.set_subtitle(subtitle);
         row.set_digits(range.digits);
+        if (unit)
+            RowFactory.showUnit(row, unit);
         this.settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
         return row;
     }
 
-    comboRow(key: string, title: string, subtitle: string, options: readonly ComboOption[]): Adw.ComboRow {
+    comboRow(key: string, title: string, options: readonly ComboOption[]): Adw.ComboRow {
         const row = new Adw.ComboRow({
             title,
-            subtitle,
             model: Gtk.StringList.new(options.map(option => option.label)),
         });
         // libadwaita's own item labels stop at 20 characters and end in "…",
@@ -75,6 +76,36 @@ export class RowFactory {
         const id = this.settings.connect(`changed::${key}`, sync);
         row.connect('destroy', () => this.settings.disconnect(id));
         return row;
+    }
+
+    /**
+     * Shows `unit` between the number and the −/+ buttons of `row`. It is a
+     * label of its own, not part of the text, so typing a number still works.
+     */
+    static showUnit(row: Adw.SpinRow, unit: string): void {
+        const text = RowFactory.findText(row);
+        const spinButton = text?.get_parent();
+        if (!text || !spinButton)
+            return;
+        const label = new Gtk.Label({ label: unit, margin_start: 4, margin_end: 8, valign: Gtk.Align.CENTER });
+        label.add_css_class('dim-label');
+        // The spin button only releases the children it created itself, so the
+        // label is in it only while the row is in a window.
+        spinButton.connect('notify::root', () => {
+            if (!spinButton.get_root())
+                label.unparent();
+            else if (!label.get_parent())
+                label.insert_after(spinButton, text);
+        });
+    }
+
+    private static findText(widget: Gtk.Widget): Gtk.Text | null {
+        for (let child = widget.get_first_child(); child; child = child.get_next_sibling()) {
+            const text = child instanceof Gtk.Text ? child : RowFactory.findText(child);
+            if (text)
+                return text;
+        }
+        return null;
     }
 
     /**

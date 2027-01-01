@@ -64,9 +64,6 @@ export class KeybindingsPage {
 
     build(): Adw.PreferencesPage {
         const page = new Adw.PreferencesPage({ title: _('Shortcuts'), icon_name: 'input-keyboard-symbolic' });
-        page.add(new Adw.PreferencesGroup({
-            description: _('Click a row to record a new shortcut. Shortcuts already used by GNOME or by another extension show a warning.'),
-        }));
         for (const section of sections()) {
             const group = new Adw.PreferencesGroup({ title: section.title });
             for (const entry of section.entries)

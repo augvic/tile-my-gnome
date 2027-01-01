@@ -8,6 +8,7 @@ import { _ } from '../../../translator/index.js';
 import { BorderPainter } from '../../../border_painter/index.js';
 import { InvalidGradientError, MAX_GRADIENT_COLORS } from '../../../gradient_parser/index.js';
 import type { Gradient, GradientParser } from '../../../gradient_parser/index.js';
+import { RowFactory } from '../../row_factory/index.js';
 import type { ColorPicker } from './color_picker/index.js';
 
 const PREVIEW_HEIGHT = 150;
@@ -25,8 +26,8 @@ export class GradientEditor {
         private readonly colorPicker: ColorPicker,
     ) {}
 
-    build(key: string, title: string, description: string): Adw.PreferencesGroup {
-        const group = new Adw.PreferencesGroup({ title, description });
+    build(key: string, title: string): Adw.PreferencesGroup {
+        const group = new Adw.PreferencesGroup({ title });
         let gradient = this.read(key);
         let updating = false;
 
@@ -62,7 +63,7 @@ export class GradientEditor {
         group.add(previewFrame);
 
         // Colors
-        const colorsRow = new Adw.ActionRow({ title: _('Colors'), subtitle: _('From first to last, along the angle') });
+        const colorsRow = new Adw.ActionRow({ title: _('Colors') });
         const colorsBox = new Gtk.Box({ spacing: 6, valign: Gtk.Align.CENTER });
         colorsRow.add_suffix(colorsBox);
         group.add(colorsRow);
@@ -70,7 +71,7 @@ export class GradientEditor {
         // Angle
         const angleRow = Adw.SpinRow.new_with_range(0, 359, 1);
         angleRow.set_title(_('Angle'));
-        angleRow.set_subtitle(_('0° = left → right, 90° = top → bottom'));
+        RowFactory.showUnit(angleRow, '°');
         angleRow.connect('notify::value', () => {
             if (!updating && Math.round(angleRow.get_value()) !== Math.round(gradient.angle))
                 save({ ...gradient, angle: angleRow.get_value() });

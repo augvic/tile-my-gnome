@@ -18,16 +18,12 @@ export class RulesPage {
     build(): Adw.PreferencesPage {
         const page = new Adw.PreferencesPage({ title: _('Rules'), icon_name: 'emblem-system-symbolic' });
 
-        page.add(this.rows.group(_('Floating windows'), '', [
-            this.rows.switchRow('float-dialogs', _('Dialogs always float'),
-                _('Child (transient) and fixed-size windows stay out of the layout')),
+        page.add(this.rows.group(_('Floating windows'), [
+            this.rows.switchRow('float-dialogs', _('Dialogs always float')),
         ]));
 
-        const apps = new Adw.PreferencesGroup({
-            title: _('Apps that always float'),
-            description: _('Use the app id (e.g. org.gnome.Calculator) or the WM_CLASS. To find it: Alt+F2 → lg → “Windows” tab.'),
-        });
-        const add = new Adw.EntryRow({ title: _('Add app id or WM_CLASS'), show_apply_button: true });
+        const apps = new Adw.PreferencesGroup({ title: _('Apps that always float') });
+        const add = new Adw.EntryRow({ title: _('App id or WM_CLASS (Alt+F2 → lg → Windows)'), show_apply_button: true });
         add.connect('apply', () => {
             const value = add.get_text().trim();
             const current = this.settings.get_strv(KEY);
